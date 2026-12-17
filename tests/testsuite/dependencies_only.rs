@@ -60,10 +60,10 @@ fn with_dependency() -> ProjectBuilder {
 
 fn build_command(p: &Project, prepare: bool, args: &[&str]) -> Command {
     let mut cargo = p.cargo("build --message-format=json");
+    // Preparing and using an artifact must use the same Cargo channel.
+    cargo.masquerade_as_nightly_cargo(&["dependencies-only"]);
     if prepare {
-        cargo
-            .args(&["--dependencies-only", "-Zunstable-options"])
-            .masquerade_as_nightly_cargo(&["dependencies-only"]);
+        cargo.args(&["--dependencies-only", "-Zunstable-options"]);
     }
     cargo.args(args).build_command()
 }
@@ -244,7 +244,12 @@ fn rebuilds_after_input_change() {
 #[cargo_test]
 fn ordinary_build_compiles_root() {
     let p = with_dependency().build();
-    let output = build(&p, false, &[]);
+    let output = p
+        .cargo("build --message-format=json")
+        .build_command()
+        .output()
+        .unwrap();
+    assert_success(&output);
     assert_eq!(artifact_fresh(&output, "direct"), Some(false));
     assert_eq!(artifact_fresh(&output, "app"), Some(false));
     assert_eq!(binary_output(&p), "original");
@@ -277,7 +282,18 @@ fn rebuilds_after_input_changes_during_preparation() {
     let p = with_dependency()
         .file(
             "direct/Cargo.toml",
-            "[package]\nname = 'direct'\nversion = '0.1.0'\nedition = '2024'\n[dependencies]\ngate.path = '../gate'",
+            r#"
+                [package]
+                name = "direct"
+                version = "0.1.0"
+                edition = "2024"
+
+                [dependencies]
+                gate.path = "../gate"
+
+                [features]
+                alternate = []
+            "#,
         )
         .file("direct/src/lib.rs", &direct(DEPENDENCY))
         .file(
