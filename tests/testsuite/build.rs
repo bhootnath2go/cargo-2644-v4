@@ -7129,7 +7129,11 @@ fn dependency_cache_project() -> ProjectBuilder {
 }
 
 fn prepare_dependencies(p: &cargo_test_support::Project) -> Execs {
-    let mut command = p.cargo("build -Zunstable-options --dependencies-only -v");
+    dependency_cache_build(p, "build -Zunstable-options --dependencies-only -v")
+}
+
+fn dependency_cache_build(p: &cargo_test_support::Project, args: &str) -> Execs {
+    let mut command = p.cargo(args);
     command.masquerade_as_nightly_cargo(&["dependencies-only"]);
     command
 }
@@ -7246,7 +7250,7 @@ fn dependencies_only_reuses_dependencies_in_normal_build() {
     prepare_dependencies(&p)
         .with_stderr_contains("[COMPILING] cache-dep v0.1.0 [..]")
         .run();
-    p.cargo("build -v")
+    dependency_cache_build(&p, "build -v")
         .with_stderr_contains("[FRESH] cache-dep v0.1.0 [..]")
         .with_stderr_contains("[COMPILING] cache-root v0.1.0 [..]")
         .run();
@@ -7270,7 +7274,7 @@ fn dependencies_only_rebuilds_for_a_changed_profile() {
     prepare_dependencies(&p)
         .with_stderr_contains("[COMPILING] cache-dep v0.1.0 [..]")
         .run();
-    p.cargo("build --release -v")
+    dependency_cache_build(&p, "build --release -v")
         .with_stderr_contains("[COMPILING] cache-dep v0.1.0 [..]")
         .with_stderr_contains("[FINISHED] `release` profile [..]")
         .run();
@@ -7326,7 +7330,7 @@ fn dependencies_only_docker_cache_reuses_prepared_dependencies() {
         "src/main.rs",
         "fn main() { println!(\"{}\", cache_dep::value()); }",
     );
-    p.cargo("build --locked -v")
+    dependency_cache_build(&p, "build --locked -v")
         .with_stderr_contains("[FRESH] cache-dep v0.1.0 [..]")
         .with_stderr_contains("[FRESH] cache-build v0.1.0 [..]")
         .with_stderr_contains("[COMPILING] cache-root v0.1.0 [..]")
@@ -7367,7 +7371,7 @@ fn dependencies_only_docker_cache_requires_discovered_build_script() {
 fn dependencies_only_rebuilds_for_changed_features() {
     let p = dependency_cache_project().build();
     prepare_dependencies(&p).run();
-    p.cargo("build --features extra -v")
+    dependency_cache_build(&p, "build --features extra -v")
         .with_stderr_contains("[COMPILING] cache-dep v0.1.0 [..]")
         .run();
 }
@@ -7391,7 +7395,7 @@ fn dependencies_only_rebuilds_for_changed_dep_input() {
 
     sleep_ms(1000);
     p.change_file("dep/value", "2");
-    p.cargo("build -v")
+    dependency_cache_build(&p, "build -v")
         .with_stderr_contains("[DIRTY] cache-dep v0.1.0 [..]")
         .with_stderr_contains("[COMPILING] cache-dep v0.1.0 [..]")
         .run();
@@ -7445,7 +7449,7 @@ fn dependencies_only_rebuilds_for_an_input_changed_during_compile() {
         "pub fn value() -> u32 { 2 }"
     );
 
-    p.cargo("build -v")
+    dependency_cache_build(&p, "build -v")
         .env("RUSTC_WRAPPER", &wrapper)
         .with_stderr_contains(
             "[DIRTY] cache-dep v0.1.0 [..] the file `dep/src/lib.rs` has changed [..]",
@@ -7488,7 +7492,7 @@ fn dependencies_only_concurrent_builds_reuse_prepared_dependencies() {
         .run();
     let children: Vec<_> = (0..3)
         .map(|_| {
-            p.cargo("build -v")
+            dependency_cache_build(&p, "build -v")
                 .build_command()
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -7519,7 +7523,7 @@ fn dependencies_only_rebuilds_after_interrupted_preparation() {
         .with_stderr_contains("interrupted the dependency job before Cargo recorded completion")
         .run();
 
-    p.cargo("build -v")
+    dependency_cache_build(&p, "build -v")
         .env("RUSTC_WRAPPER", &wrapper)
         .with_stderr_contains("[COMPILING] cache-dep v0.1.0 [..]")
         .run();
