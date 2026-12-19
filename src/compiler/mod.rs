@@ -390,6 +390,7 @@ fn rustc(
         };
     let rustc_dep_info_loc = root.join(dep_info_name);
     let dep_info_loc = fingerprint::dep_info_loc(build_runner, unit);
+    let prepared = fingerprint::prepared::Record::for_unit(build_runner, unit);
 
     let mut output_options = OutputOptions::for_dirty(build_runner, unit);
     let package_id = unit.pkg.package_id();
@@ -499,6 +500,10 @@ fn rustc(
             }
         }
 
+        let before = prepared
+            .as_ref()
+            .map(|record| record.capture(target.src_path().path(), &pkg_root, &build_dir, &ws_root))
+            .transpose()?;
         let (stats, result) = exec.exec(
             &rustc,
             package_id,
@@ -572,6 +577,7 @@ fn rustc(
                 // Do not track source files in the fingerprint for registry dependencies.
                 is_local,
                 &env_config,
+                before.as_ref(),
             )
             .with_context(|| {
                 internal(format!(
@@ -914,6 +920,16 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
             }
             FingerprintMethod::Mtime => {}
         }
+    } else if build_runner.bcx.build_config.dependencies_only
+        && unit.is_local()
+        && supports_unstable_flag(
+            build_runner,
+            unit,
+            &base,
+            "-Zchecksum-hash-algorithm=blake3",
+        )
+    {
+        base.arg("-Z").arg("checksum-hash-algorithm=blake3");
     }
 
     if is_primary {
@@ -1231,6 +1247,7 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
                 // Should we track source file for doc gen?
                 is_local,
                 &env_config,
+                None,
             )
             .with_context(|| {
                 internal(format_args!(

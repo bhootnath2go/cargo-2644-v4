@@ -125,6 +125,9 @@ impl EncodedDepInfo {
         }
 
         let nfiles = read_usize(bytes)?;
+        if nfiles > bytes.len() / 6 {
+            return None;
+        }
         let mut files = Vec::with_capacity(nfiles);
         for _ in 0..nfiles {
             let ty = match read_u8(bytes)? {
@@ -135,20 +138,21 @@ impl EncodedDepInfo {
             };
             let path_bytes = read_bytes(bytes)?;
             let path = paths::bytes2path(path_bytes).ok()?;
-            let has_checksum = read_bool(bytes)?;
-            let checksum_info = has_checksum
-                .then(|| {
-                    let file_len = read_u64(bytes);
-                    let checksum_string = read_bytes(bytes)
-                        .map(Vec::from)
-                        .and_then(|v| String::from_utf8(v).ok());
-                    file_len.zip(checksum_string)
-                })
-                .flatten();
+            let checksum_info = if read_bool(bytes)? {
+                Some((
+                    read_u64(bytes)?,
+                    str::from_utf8(read_bytes(bytes)?).ok()?.to_owned(),
+                ))
+            } else {
+                None
+            };
             files.push((ty, path, checksum_info));
         }
 
         let nenv = read_usize(bytes)?;
+        if nenv > bytes.len() / 5 {
+            return None;
+        }
         let mut env = Vec::with_capacity(nenv);
         for _ in 0..nenv {
             let key = str::from_utf8(read_bytes(bytes)?).ok()?.to_string();
@@ -159,7 +163,7 @@ impl EncodedDepInfo {
             };
             env.push((key, val));
         }
-        return Some(EncodedDepInfo { files, env });
+        return bytes.is_empty().then_some(EncodedDepInfo { files, env });
 
         /// See [`EncodedDepInfo`] for why a magic marker exists.
         fn read_magic_marker(bytes: &mut &[u8]) -> Option<()> {
@@ -186,7 +190,11 @@ impl EncodedDepInfo {
         }
 
         fn read_bool(bytes: &mut &[u8]) -> Option<bool> {
-            read_u8(bytes).map(|b| b != 0)
+            match read_u8(bytes)? {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            }
         }
 
         fn read_u8(bytes: &mut &[u8]) -> Option<u8> {
@@ -302,6 +310,7 @@ pub fn translate_dep_info(
     rustc_cmd: &ProcessBuilder,
     allow_package: bool,
     env_config: &Arc<HashMap<String, OsString>>,
+    before: Option<&HashMap<PathBuf, (u64, Checksum)>>,
 ) -> CargoResult<()> {
     let depinfo = parse_rustc_dep_info(rustc_dep_info)?;
 
@@ -378,6 +387,13 @@ pub fn translate_dep_info(
     };
 
     for (file, checksum_info) in depinfo.files {
+        // Only credit a compiler checksum or evidence for this exact input
+        // collected before invocation. The current bytes may be newer than the artifact.
+        let checksum_info = checksum_info.or_else(|| {
+            let before = before?;
+            let path = std::fs::canonicalize(rustc_cwd.join(&file)).ok()?;
+            before.get(&path).copied()
+        });
         let Some((path_type, path)) = serialize_path(file) else {
             continue;
         };
@@ -441,7 +457,10 @@ pub fn parse_rustc_dep_info(rustc_dep_info: &Path) -> CargoResult<RustcDepInfo> 
                 continue;
             };
 
-            ret.files.insert(path, Some((file_len, checksum)));
+            // A checksum comment alone does not declare a dependency.
+            if let Some(entry) = ret.files.get_mut(&path) {
+                *entry = Some((file_len, checksum));
+            }
         }
     }
     return Ok(ret);
