@@ -1,7 +1,7 @@
 //! Ordinary compilation must respect the current compiler after preparation.
 
 use cargo_test_support::prelude::*;
-use cargo_test_support::{basic_manifest, project, str};
+use cargo_test_support::{basic_manifest, project};
 
 #[allow(dead_code)]
 #[path = "testsuite/utils/ext.rs"]
@@ -98,7 +98,7 @@ fn dependencies_only_restricted_compiler() {
                 .join(&target)
                 .join("debug")
                 .join(p.bin("cache-root").file_name().unwrap());
-            p.process(bin).with_stdout_data(str!["1\n"]).run();
+            p.process(bin).with_stdout_data("1\n").run();
         }
     }
 }
