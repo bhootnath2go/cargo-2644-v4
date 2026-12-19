@@ -1301,6 +1301,15 @@ fn deprecated_ws_default_features(
     ));
 }
 
+/// A package with native links requires its implicitly discovered script.
+#[derive(Debug, thiserror::Error)]
+#[error("package specifies that it links to `{links}` but does not have a custom build script")]
+pub struct MissingLinksScript {
+    links: String,
+    /// The script Cargo tried to discover alongside the manifest.
+    pub path: PathBuf,
+}
+
 #[tracing::instrument(skip_all)]
 pub fn to_real_manifest(
     contents: Option<String>,
@@ -1576,6 +1585,12 @@ pub fn to_real_manifest(
 
     if let Some(links) = &normalized_package.links {
         if !targets.iter().any(|t| t.is_custom_build()) {
+            if original_toml.package().is_some_and(|p| p.build.is_none()) {
+                bail!(MissingLinksScript {
+                    links: links.to_string(),
+                    path: package_root.join("build.rs"),
+                });
+            }
             bail!(
                 "package specifies that it links to `{links}` but does not have a custom build script"
             )

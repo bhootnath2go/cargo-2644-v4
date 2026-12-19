@@ -438,6 +438,7 @@ pub fn create_bcx<'a, 'gctx>(
     }
 
     let mut selected_dep_kinds = DepKindSet::default();
+    let mut missing_script = None;
     for SpecsAndResolvedFeatures {
         specs,
         resolved_features,
@@ -502,12 +503,7 @@ pub fn create_bcx<'a, 'gctx>(
                             ))
                 });
                 if has_active_build_dependency {
-                    anyhow::bail!(
-                        "package `{}` declares build dependencies but has no `build.rs`\n\
-                         Copy `build.rs` into the cache layer or create a placeholder with `fn main() {{}}`.\n\
-                         If the package has no build script, set `build = false` in its manifest.",
-                        pkg.name()
-                    );
+                    missing_script.get_or_insert(pkg.package_id());
                 }
             }
         }
@@ -590,6 +586,27 @@ pub fn create_bcx<'a, 'gctx>(
     );
 
     if build_config.dependencies_only {
+        if let Some(pkg) = missing_script {
+            // A selected workspace member can also be needed by another root.
+            // Give placeholder advice only for an unambiguous skipped root.
+            let skipped = to_builds.len() == 1
+                && to_builds[0].manifest().links().is_none()
+                && root_units.iter().any(|u| u.pkg.package_id() == pkg)
+                && unit_graph
+                    .keys()
+                    .filter(|u| u.pkg.package_id() == pkg)
+                    .all(|u| u.skip_non_compile_time_dep);
+            let guidance = if skipped {
+                "Copy `build.rs` into the cache layer or create a placeholder with `fn main() {}`.\n\
+                 If the package has no build script, set `build = false` in its manifest."
+            } else {
+                "Copy the real `build.rs` into the cache layer before preparing dependencies."
+            };
+            anyhow::bail!(
+                "package `{}` declares build dependencies but has no `build.rs`\n{guidance}",
+                pkg.name()
+            );
+        }
         let conflict = unit_graph
             .iter()
             .filter(|(unit, _)| !unit.skip_non_compile_time_dep)
