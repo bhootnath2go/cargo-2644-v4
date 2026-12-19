@@ -379,6 +379,7 @@
 
 mod dep_info;
 mod dirty_reason;
+pub(crate) mod prepared;
 mod rustdoc;
 
 use std::collections::hash_map::Entry;
@@ -543,6 +544,10 @@ pub fn prepare_target(
     // But the executable is corrupt and needs to be rebuilt. Clearing the
     // fingerprint at step 3 ensures that Cargo never mistakes a partially
     // written output as up-to-date.
+    let prepared = prepared::Record::for_unit(build_runner, unit);
+    if let Some(record) = &prepared {
+        record.invalidate()?;
+    }
     if loc.exists() {
         // Truncate instead of delete so that compare_old_fingerprint will
         // still log the reason for the fingerprint failure instead of just
@@ -603,7 +608,11 @@ pub fn prepare_target(
                     path.display()
                 );
             }
-            write_fingerprint(&loc, &fingerprint)
+            write_fingerprint(&loc, &fingerprint)?;
+            if let Some(record) = prepared {
+                record.publish()?;
+            }
+            Ok(())
         })
     };
 
@@ -1550,16 +1559,20 @@ fn calculate(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
     let ws_root = build_runner.bcx.ws.root();
     let cargo_exe = build_runner.bcx.gctx.cargo_exe()?;
     let timestamp_file = build_runner.files().timestamp_file(unit);
-    fingerprint.check_filesystem(
-        &mut build_runner.mtime_cache,
-        &mut build_runner.checksum_cache,
-        &unit.pkg,
-        &build_root,
-        ws_root,
-        cargo_exe,
-        build_runner.bcx.gctx,
-        &timestamp_file,
-    )?;
+    // Validate the complete generation before the short-hash fast path or
+    // any parent observes this unit as fresh.
+    if prepared::Record::for_unit(build_runner, unit).is_none_or(|r| r.valid()) {
+        fingerprint.check_filesystem(
+            &mut build_runner.mtime_cache,
+            &mut build_runner.checksum_cache,
+            &unit.pkg,
+            &build_root,
+            ws_root,
+            cargo_exe,
+            build_runner.bcx.gctx,
+            &timestamp_file,
+        )?;
+    }
 
     let fingerprint = Arc::new(fingerprint);
     build_runner
@@ -1629,6 +1642,24 @@ fn calculate_normal(
             fingerprint,
         }]
     };
+
+    if prepared::Record::for_unit(build_runner, unit).is_some() {
+        // Preserve Cargo's timestamp diagnostics and check content as well.
+        // The tag separates prepared hashes even if the marker is removed.
+        if let [
+            LocalFingerprint::CheckDepInfo {
+                dep_info,
+                fingerprint: FingerprintMethod::Mtime,
+            },
+        ] = local.as_slice()
+        {
+            local.push(LocalFingerprint::CheckDepInfo {
+                dep_info: dep_info.clone(),
+                fingerprint: FingerprintMethod::Content,
+            });
+        }
+        local.push(LocalFingerprint::Precalculated("prepared-inputs:v1".into()));
+    }
 
     // Keep the digest in the normal fingerprint so it propagates to consumers.
     // A normal rebuild must retain this protection once preparation opted in.
@@ -2124,11 +2155,12 @@ fn _compare_old_fingerprint(
     let old_fingerprint: Fingerprint = serde_json::from_str(&old_fingerprint_json)
         .with_context(|| internal("failed to deserialize json"))?;
     // Fingerprint can be empty after a failed rebuild (see comment in prepare_target).
-    if !old_fingerprint_short.is_empty() {
-        debug_assert_eq!(
-            util::to_hex(old_fingerprint.hash_u64()),
-            old_fingerprint_short
-        );
+    if !old_fingerprint_short.is_empty()
+        && util::to_hex(old_fingerprint.hash_u64()) != old_fingerprint_short
+    {
+        return Ok(FingerprintComparison::Dirty {
+            reason: DirtyReason::FreshBuild,
+        });
     }
 
     let reason = new_fingerprint.compare(&old_fingerprint);
