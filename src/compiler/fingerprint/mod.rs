@@ -2059,7 +2059,27 @@ fn declared_input_checksum(root: &Path) -> io::Result<[u8; 32]> {
         .follow_links(true)
         .sort_by_file_name()
     {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            // A script can successfully handle a dangling directory member.
+            // Record the link and its missing target so a repair changes the
+            // digest. Other traversal errors still invalidate the evidence.
+            Err(ref err)
+                if err.depth() > 0
+                    && err
+                        .io_error()
+                        .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+                    && let Some(path) = err.path() =>
+            {
+                let target = fs::read_link(path)?;
+                add_path(&mut hash, path.strip_prefix(root).unwrap());
+                hash.update(b"L");
+                add_path(&mut hash, &target);
+                hash.update(b"M");
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+        };
         let path = entry.path();
         add_path(&mut hash, path.strip_prefix(root).unwrap());
         if entry.path_is_symlink() {
