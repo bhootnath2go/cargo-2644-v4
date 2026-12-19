@@ -2038,22 +2038,26 @@ dependencies in a layer before copying the application sources:
 ```dockerfile
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src && printf 'fn main() {}\n' > src/main.rs \
-    && printf 'fn main() {}\n' > build.rs
+COPY build.rs ./
+RUN mkdir -p src && printf 'fn main() {}\n' > src/main.rs
 RUN cargo +nightly build --locked --release -Z unstable-options --dependencies-only
 COPY src ./src
-COPY build.rs ./
 RUN cargo +nightly build --locked --release
 ```
 
 The image needs a nightly toolchain for both build steps. Copy any required
 workspace manifests, Cargo configuration, and local dependency sources before
-preparing the cache. Provide placeholders at the paths Cargo uses to discover
-the selected targets. If a package relies on automatic build script discovery
-and has build dependencies enabled for the host and selected features, the
-cache layer also needs its `build.rs` or a placeholder at that path.
-For a package that intentionally has no build script, set
-`build = false` in its manifest.
+preparing the cache. Copy the real build script and its inputs for each
+dependency that will be built. Packages declaring `links` require a real
+script even when selected. Respect explicit build script paths. Keep
+`build = false` for packages intentionally configured without a script.
+
+Use a placeholder for an implicitly discovered script only if it is
+neither compiled nor executed during preparation and the manifest does
+not require the real script. If unsure, copy the real script. Restore all
+real sources before the normal build. Matching settings alone do not
+guarantee reuse. Cargo must rebuild if relevant inputs change or their
+validity cannot be established.
 
 Keep the same toolchain, profile, target, feature selection and build
 directories when reusing the cache. Cargo uses its usual freshness checks to

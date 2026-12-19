@@ -7154,7 +7154,7 @@ fn dependencies_only_missing_source_recovery() {
     let err = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(101));
     assert!(
-        err.contains("cache-dep") && err.contains("Cargo.toml"),
+        err.contains("cache-dep") && err.contains(&path.display().to_string()),
         "{err}"
     );
     assert!(!p.bin("cache-root").exists());

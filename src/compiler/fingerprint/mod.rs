@@ -585,7 +585,26 @@ pub fn prepare_target(
             write_fingerprint(&loc, &fingerprint)
         })
     } else {
-        Work::new(move |_| write_fingerprint(&loc, &fingerprint))
+        let script = if unit.target.is_custom_build() {
+            unit.target.src_path().path().map(Path::to_owned)
+        } else {
+            None
+        };
+        Work::new(move |_| {
+            // Never publish a digest for different bytes observed after compilation.
+            if let Some(path) = script
+                && let Some(LocalFingerprint::Precalculated(before)) =
+                    fingerprint.local.lock().unwrap().last()
+                && before.starts_with("prepared-script:")
+                && *before != prepared_script_digest(&path)?
+            {
+                anyhow::bail!(
+                    "build script changed during compilation: {}",
+                    path.display()
+                );
+            }
+            write_fingerprint(&loc, &fingerprint)
+        })
     };
 
     Ok(Job::new_dirty(write_fingerprint, dirty_reason))
@@ -1549,6 +1568,11 @@ fn calculate(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
     Ok(fingerprint)
 }
 
+fn prepared_script_digest(path: &Path) -> CargoResult<String> {
+    let digest = cargo_util::Sha256::new().update_path(path)?.finish_hex();
+    Ok(format!("prepared-script:{digest}"))
+}
+
 /// Calculate a fingerprint for a "normal" unit, or anything that's not a build
 /// script. This is an internal helper of [`calculate`], don't call directly.
 fn calculate_normal(
@@ -1578,7 +1602,7 @@ fn calculate_normal(
     let build_root = build_root(build_runner);
     let is_any_doc_gen = unit.mode.is_doc() || unit.mode.is_doc_scrape();
     let rustdoc_depinfo_enabled = build_runner.bcx.gctx.cli_unstable().rustdoc_depinfo;
-    let local = if is_any_doc_gen && !rustdoc_depinfo_enabled {
+    let mut local = if is_any_doc_gen && !rustdoc_depinfo_enabled {
         // rustdoc does not have dep-info files.
         let fingerprint = pkg_fingerprint(build_runner.bcx, &unit.pkg).with_context(|| {
             format!(
@@ -1605,6 +1629,30 @@ fn calculate_normal(
             fingerprint,
         }]
     };
+
+    // Keep the digest in the normal fingerprint so it propagates to consumers.
+    // A normal rebuild must retain this protection once preparation opted in.
+    if unit.target.is_custom_build()
+        && unit.pkg.package_id().source_id().is_path()
+        && let Some(path) = unit.target.src_path().path()
+    {
+        let loc = build_runner.files().fingerprint_file_path(unit, "");
+        let prepared = build_runner.bcx.build_config.dependencies_only
+            || (loc.exists()
+                && fs::read(loc.with_extension("json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Fingerprint>(&bytes).ok())
+                    .is_none_or(|old| {
+                        old.local.lock().unwrap().iter().any(|item| {
+                            matches!(item, LocalFingerprint::Precalculated(s) if s.starts_with("prepared-script:"))
+                        })
+                    }));
+        if prepared {
+            local.push(LocalFingerprint::Precalculated(prepared_script_digest(
+                path,
+            )?));
+        }
+    }
 
     // Figure out what the outputs of our unit is, and we'll be storing them
     // into the fingerprint as well.

@@ -59,7 +59,21 @@ pub fn exec(gctx: &mut GlobalContext, args: &ArgMatches) -> CliResult {
             .fail_if_stable_opt("--dependencies-only", 2644)?;
     }
 
-    let ws = args.workspace(gctx)?;
+    let script_guidance = |err: anyhow::Error| {
+        if dependencies_only
+            && let Some(missing) = err.chain().find_map(|cause| {
+                cause.downcast_ref::<cargo::workspace::parser::MissingLinksScript>()
+            })
+        {
+            let hint = format!(
+                "Copy the real build script `{}` into the cache layer before preparing dependencies",
+                missing.path.display()
+            );
+            return err.context(hint);
+        }
+        err
+    };
+    let ws = args.workspace(gctx).map_err(script_guidance)?;
     let mut compile_opts =
         args.compile_options(gctx, UserIntent::Build, Some(&ws), ProfileChecking::Custom)?;
     compile_opts.build_config.dependencies_only = dependencies_only;
@@ -79,6 +93,6 @@ pub fn exec(gctx: &mut GlobalContext, args: &ArgMatches) -> CliResult {
             .fail_if_stable_opt("--artifact-dir", 6790)?;
     }
 
-    ops::compile(&ws, &compile_opts)?;
+    ops::compile(&ws, &compile_opts).map_err(script_guidance)?;
     Ok(())
 }
