@@ -44,6 +44,8 @@ struct State<'a, 'gctx> {
     gctx: &'gctx GlobalContext,
     /// Stores the result of building the [`UnitGraph`].
     unit_dependencies: UnitGraph,
+    /// Contexts reached during dependency preparation, if requested.
+    feature_contexts: Option<&'a mut HashMap<Unit, Vec<FeaturesFor>>>,
     package_set: &'a PackageSet<'gctx>,
     usr_resolve: &'a Resolve,
     usr_features: &'a ResolvedFeatures,
@@ -98,6 +100,7 @@ pub fn build_unit_dependencies<'a, 'gctx>(
     target_data: &'a RustcTargetData<'gctx>,
     profiles: &'a Profiles,
     interner: &'a UnitInterner,
+    feature_contexts: Option<&'a mut HashMap<Unit, Vec<FeaturesFor>>>,
 ) -> CargoResult<UnitGraph> {
     if roots.is_empty() {
         // If -Zbuild-std, don't attach units if there is nothing to build.
@@ -113,6 +116,7 @@ pub fn build_unit_dependencies<'a, 'gctx>(
         ws,
         gctx: ws.gctx(),
         unit_dependencies: HashMap::default(),
+        feature_contexts,
         package_set,
         usr_resolve: resolve,
         usr_features: features,
@@ -283,6 +287,18 @@ fn deps_of_roots(roots: &[Unit], state: &mut State<'_, '_>) -> CargoResult<()> {
 ///
 /// The result is stored in `state.unit_dependencies`.
 fn deps_of(unit: &Unit, state: &mut State<'_, '_>, unit_for: UnitFor) -> CargoResult<()> {
+    // A library may be both a host build dependency and a target dependency.
+    // Record both roles before the graph coalesces identical units.
+    if !state.is_std
+        && let Some(contexts) = &mut state.feature_contexts
+    {
+        let role = unit_for.map_to_features_for(IS_NO_ARTIFACT_DEP);
+        let roles = contexts.entry(unit.clone()).or_default();
+        if !roles.contains(&role) {
+            roles.push(role);
+        }
+    }
+
     // Currently the `unit_dependencies` map does not include `unit_for`. This should
     // be safe for now. `TestDependency` only exists to clear the `panic`
     // flag, and you'll never ask for a `unit` with `panic` set as a
