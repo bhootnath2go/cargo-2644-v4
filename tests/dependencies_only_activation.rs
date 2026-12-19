@@ -3,8 +3,13 @@ use cargo_test_support::prelude::*;
 use cargo_test_support::{Execs, Project, project};
 
 #[allow(dead_code)]
+#[path = "testsuite/utils/cross_compile.rs"]
+mod cross_compile;
+#[allow(dead_code)]
 #[path = "testsuite/utils/ext.rs"]
 mod ext;
+// The shared cross-compilation probe imports CargoProjectExt from crate::prelude.
+use ext as prelude;
 use ext::CargoProjectExt;
 
 fn prepare(p: &Project, cross: bool) -> Execs {
@@ -18,6 +23,9 @@ fn prepare(p: &Project, cross: bool) -> Execs {
 
 #[cargo_test]
 fn dependencies_only_host_script_missing() {
+    if cross_compile::disabled() {
+        return;
+    }
     let p = project()
         .file(
             "Cargo.toml",

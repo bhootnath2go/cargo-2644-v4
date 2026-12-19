@@ -505,6 +505,7 @@ pub fn create_bcx<'a, 'gctx>(
             Default::default()
         };
 
+        let mut feature_contexts = HashMap::default();
         let dependencies = build_unit_dependencies(
             ws,
             &pkg_set,
@@ -518,6 +519,9 @@ pub fn create_bcx<'a, 'gctx>(
             &target_data,
             &profiles,
             interner,
+            build_config
+                .dependencies_only
+                .then_some(&mut feature_contexts),
         )?;
 
         if build_config.dependencies_only {
@@ -530,10 +534,17 @@ pub fn create_bcx<'a, 'gctx>(
                         .binary_search_by_key(&unit.pkg.package_id(), |pkg| pkg.package_id())
                         .is_ok()
             });
-            for unit in targeted_root_units
+            for (unit, features_for) in targeted_root_units
                 .iter()
                 .chain(libraries.sorted())
-                .unique_by(|unit| (unit.pkg.package_id(), unit.target.proc_macro()))
+                .flat_map(|unit| {
+                    feature_contexts
+                        .get(unit)
+                        .into_iter()
+                        .flatten()
+                        .map(move |&role| (unit, role))
+                })
+                .unique_by(|(unit, role)| (unit.pkg.package_id(), *role))
             {
                 let pkg = &unit.pkg;
                 if pkg.has_custom_build()
@@ -548,7 +559,6 @@ pub fn create_bcx<'a, 'gctx>(
 
                 // Build dependencies compile for the host, with optional activation
                 // based on the feature context of the reached unit.
-                let features_for = FeaturesFor::from_for_host(unit.target.proc_macro());
                 let has_active_build_dependency = pkg.dependencies().iter().any(|dep| {
                     dep.is_build()
                         && target_data.dep_platform_activated(dep, CompileKind::Host)
