@@ -7092,6 +7092,128 @@ fn should_not_overwrite_hardlinked_files() {
     assert_backup_unmodified(dep_info);
 }
 
+#[cargo_test]
+fn dependencies_only_stable_leaves_no_artifacts() {
+    let p = dependency_cache_project().build();
+    assert!(!p.root().join("target").exists());
+    p.cargo("build --dependencies-only")
+        .with_status(101)
+        .with_stderr_contains("[ERROR] the `--dependencies-only` flag is unstable, and only available on the nightly channel [..]")
+        .with_stderr_does_not_contain("[COMPILING] [..]").run();
+    assert!(!p.root().join("target").exists());
+    prepare_dependencies(&p).run();
+    p.cargo("build").run();
+    p.process(&p.bin("cache-root"))
+        .with_stdout_data("1\n")
+        .run();
+}
+
+#[cargo_test]
+fn dependencies_only_script_config_controls() {
+    let p = dependency_cache_project().build();
+    let manifest = fs::read_to_string(p.root().join("Cargo.toml")).unwrap();
+    for setting in ["", "build = false", "build = 'custom.rs'"] {
+        p.change_file(
+            "Cargo.toml",
+            &manifest.replace("[package]", &format!("[package]\n{setting}")),
+        );
+        if setting.contains("custom.rs") {
+            let output = p.cargo("build").build_command().output().unwrap();
+            assert_eq!(output.status.code(), Some(101));
+            let err = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                err.contains("custom.rs") && !err.contains("placeholder"),
+                "{err}"
+            );
+            p.change_file("custom.rs", "fn main() {}");
+        }
+        prepare_dependencies(&p).run();
+        p.cargo("build").run();
+        p.process(&p.bin("cache-root"))
+            .with_stdout_data("1\n")
+            .run();
+        p.cargo("build --target-dir isolated").run();
+        p.process(
+            p.root()
+                .join("isolated/debug")
+                .join(p.bin("cache-root").file_name().unwrap()),
+        )
+        .with_stdout_data("1\n")
+        .run();
+        fs::remove_dir_all(p.root().join("isolated")).unwrap();
+    }
+}
+
+#[cargo_test]
+fn dependencies_only_missing_source_recovery() {
+    let p = dependency_cache_project().build();
+    let path = p.root().join("dep");
+    let backup = p.root().join("saved-dep");
+    fs::rename(&path, &backup).unwrap();
+    let output = prepare_dependencies(&p).build_command().output().unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(101));
+    assert!(
+        err.contains("cache-dep") && err.contains("Cargo.toml"),
+        "{err}"
+    );
+    assert!(!p.bin("cache-root").exists());
+    fs::rename(backup, path).unwrap();
+    prepare_dependencies(&p).run();
+    p.cargo("build").run();
+    p.process(&p.bin("cache-root"))
+        .with_stdout_data("1\n")
+        .run();
+}
+
+#[cargo_test]
+fn dependencies_only_changed_toolchain() {
+    let p = dependency_cache_project().build();
+    prepare_dependencies(&p).run();
+    // Use a second installed compiler when available. Otherwise exercise
+    // the same identity change by varying only the verbose version response.
+    let compiler = env::var_os("CARGO_TEST_ALTERNATE_RUSTC")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let wrapper = project()
+                .at("alternate")
+                .file("Cargo.toml", &basic_bin_manifest("alternate"))
+                .file(
+                    "src/main.rs",
+                    r#"
+                fn main() {
+                    let args: Vec<_> = std::env::args_os().skip(1).collect();
+                    let mut cmd = std::process::Command::new("rustc");
+                    cmd.args(&args);
+                    if args == ["-vV"] {
+                        let output = cmd.output().unwrap();
+                        assert!(output.status.success());
+                        for line in String::from_utf8(output.stdout).unwrap().lines() {
+                            if line.starts_with("commit-hash:") {
+                                println!("commit-hash: 0123456789abcdef0123456789abcdef01234567");
+                            } else { println!("{}", line); }
+                        }
+                    } else { std::process::exit(cmd.status().unwrap().code().unwrap()); }
+                }
+            "#,
+                )
+                .build();
+            wrapper.cargo("build").run();
+            wrapper.bin("alternate")
+        });
+    dependency_cache_build(&p, "build -v")
+        .env("RUSTC", &compiler)
+        .with_stderr_contains("[COMPILING] cache-dep v0.1.0 [..]")
+        .run();
+    dependency_cache_build(&p, "build -v")
+        .env("RUSTC", &compiler)
+        .with_stderr_contains("[FRESH] cache-dep v0.1.0 [..]")
+        .run();
+    p.process(&p.bin("cache-root"))
+        .with_stdout_data("1\n")
+        .run();
+}
+
 fn dependency_cache_project() -> ProjectBuilder {
     project()
         .file(
