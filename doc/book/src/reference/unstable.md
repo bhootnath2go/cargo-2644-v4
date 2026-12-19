@@ -2049,9 +2049,10 @@ RUN cargo +nightly build --locked --release
 The image needs a nightly toolchain for both build steps. Copy any required
 workspace manifests, Cargo configuration, and local dependency sources before
 preparing the cache. Provide placeholders at the paths Cargo uses to discover
-the selected targets. If a package relies on automatic build script discovery,
-the cache layer also needs its `build.rs` or a placeholder at that path.
-For a package that declares build dependencies but has no build script, set
+the selected targets. If a package relies on automatic build script discovery
+and has build dependencies enabled for the host and selected features, the
+cache layer also needs its `build.rs` or a placeholder at that path.
+For a package that intentionally has no build script, set
 `build = false` in its manifest.
 
 Keep the same toolchain, profile, target, feature selection and build

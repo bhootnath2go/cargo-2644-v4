@@ -62,7 +62,6 @@ use crate::util::log_message::LogMessage;
 use crate::util::machine_message;
 use crate::util::machine_message::Message as _;
 use crate::util::{CargoResult, StableHasher};
-use crate::workspace::dependency::DepKind;
 use crate::workspace::profiles::Profiles;
 use crate::workspace::{PackageId, PackageSet, SourceId, TargetKind, Workspace};
 
@@ -381,26 +380,6 @@ pub fn create_bcx<'a, 'gctx>(
     for pkg in to_builds.iter() {
         pkg.manifest().print_teapot(gctx);
 
-        if build_config.dependencies_only
-            && !pkg.has_custom_build()
-            && pkg
-                .manifest()
-                .original_toml()
-                .and_then(|manifest| manifest.package())
-                .is_some_and(|package| package.build.is_none())
-            && pkg
-                .dependencies()
-                .iter()
-                .any(|dep| dep.kind() == DepKind::Build)
-        {
-            anyhow::bail!(
-                "package `{}` declares build dependencies but has no `build.rs`\n\
-                 Copy `build.rs` into the cache layer or create a placeholder with `fn main() {{}}`.\n\
-                 If the package has no build script, set `build = false` in its manifest.",
-                pkg.name()
-            );
-        }
-
         if build_config.intent.is_any_test()
             && !ws.is_member(pkg)
             && pkg.dependencies().iter().any(|dep| !dep.is_transitive())
@@ -495,6 +474,43 @@ pub fn create_bcx<'a, 'gctx>(
         let (mut targeted_root_units, curr_selected_dep_kinds) = generator.generate_root_units()?;
         // Should be fine as the loop iterate is independent of target selection
         selected_dep_kinds = curr_selected_dep_kinds;
+
+        if build_config.dependencies_only {
+            for unit in &targeted_root_units {
+                let pkg = &unit.pkg;
+                if pkg.has_custom_build()
+                    || pkg
+                        .manifest()
+                        .original_toml()
+                        .and_then(|manifest| manifest.package())
+                        .is_none_or(|package| package.build.is_some())
+                {
+                    continue;
+                }
+
+                // Build dependencies compile for the host, with optional activation
+                // based on the same feature context as the selected root.
+                let features_for = FeaturesFor::from_for_host(unit.target.proc_macro());
+                let has_active_build_dependency = pkg.dependencies().iter().any(|dep| {
+                    dep.is_build()
+                        && target_data.dep_platform_activated(dep, CompileKind::Host)
+                        && (!dep.is_optional()
+                            || resolved_features.is_dep_activated(
+                                pkg.package_id(),
+                                features_for,
+                                dep.name_in_toml(),
+                            ))
+                });
+                if has_active_build_dependency {
+                    anyhow::bail!(
+                        "package `{}` declares build dependencies but has no `build.rs`\n\
+                         Copy `build.rs` into the cache layer or create a placeholder with `fn main() {{}}`.\n\
+                         If the package has no build script, set `build = false` in its manifest.",
+                        pkg.name()
+                    );
+                }
+            }
+        }
 
         if let Some(args) = target_rustc_crate_types {
             override_rustc_crate_types(&mut targeted_root_units, args, interner)?;
