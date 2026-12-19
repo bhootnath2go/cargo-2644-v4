@@ -868,11 +868,13 @@ enum LocalFingerprint {
     /// `rerun-if-changed` are listed in `paths`. The `paths` field is relative
     /// to `pkg.root()`
     ///
-    /// This is considered up-to-date if all of the `paths` are older than
-    /// `output`, otherwise we need to recompile.
+    /// Track contents as well as mtimes: copying an older file or redirecting
+    /// a link can change the script's input without advancing any timestamp.
     RerunIfChanged {
         output: PathBuf,
         paths: Vec<PathBuf>,
+        #[serde(default)]
+        checksums: Vec<Option<[u8; 32]>>,
     },
 
     /// This represents a single `rerun-if-env-changed` annotation printed by a
@@ -1046,13 +1048,27 @@ impl LocalFingerprint {
 
             // We need to verify that no paths listed in `paths` are newer than
             // the `output` path itself, or the last time the build script ran.
-            LocalFingerprint::RerunIfChanged { output, paths } => Ok(find_stale_file(
-                mtime_cache,
-                checksum_cache,
-                &build_root.join(output),
-                paths.iter().map(|p| (pkg_root.join(p), None)),
-                FingerprintMethod::Mtime,
-            )),
+            LocalFingerprint::RerunIfChanged {
+                output,
+                paths,
+                checksums,
+            } => {
+                let stale = find_stale_file(
+                    mtime_cache,
+                    checksum_cache,
+                    &build_root.join(output),
+                    paths.iter().map(|p| (pkg_root.join(p), None)),
+                    FingerprintMethod::Mtime,
+                );
+                // Two incomplete reads must never count as matching evidence.
+                Ok(stale.or_else(|| {
+                    checksums.iter().position(Option::is_none).map(|i| {
+                        StaleItem::UnableToReadFile {
+                            path: pkg_root.join(&paths[i]),
+                        }
+                    })
+                }))
+            }
 
             // These have no dependencies on the filesystem, and their values
             // are included natively in the `Fingerprint` hash so nothing
@@ -1196,10 +1212,12 @@ impl Fingerprint {
                     LocalFingerprint::RerunIfChanged {
                         output: a_out,
                         paths: a_paths,
+                        checksums: a_checksums,
                     },
                     LocalFingerprint::RerunIfChanged {
                         output: b_out,
                         paths: b_paths,
+                        checksums: b_checksums,
                     },
                 ) => {
                     if a_out != b_out {
@@ -1213,6 +1231,22 @@ impl Fingerprint {
                             old: b_paths.clone(),
                             new: a_paths.clone(),
                         };
+                    }
+                    if self.fs_status.up_to_date() {
+                        for ((path, new), old) in a_paths.iter().zip(a_checksums).zip(b_checksums) {
+                            if let (Some(new), Some(old)) = (new, old)
+                                && new != old
+                            {
+                                let algo = dep_info::ChecksumAlgo::Blake3;
+                                return DirtyReason::FsStatusOutdated(FsStatus::StaleItem(
+                                    StaleItem::ChangedChecksum {
+                                        source: path.clone(),
+                                        stored_checksum: Checksum::new(algo, *old),
+                                        new_checksum: Checksum::new(algo, *new),
+                                    },
+                                ));
+                            }
+                        }
                     }
                 }
                 (
@@ -2010,6 +2044,63 @@ fn build_script_override_fingerprint(
     Some(LocalFingerprint::Precalculated(s))
 }
 
+/// Hash the current tree in a stable order, including empty directories and
+/// link destinations. Frame names separately from the fixed-size file digests
+/// so neither moving the workspace nor concatenating entries aliases a change.
+fn declared_input_checksum(root: &Path) -> io::Result<[u8; 32]> {
+    fn add_path(hash: &mut blake3::Hasher, path: &Path) {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        hash.update(&(bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+
+    let mut hash = blake3::Hasher::new();
+    for entry in walkdir::WalkDir::new(root)
+        .follow_links(true)
+        .sort_by_file_name()
+    {
+        let entry = match entry {
+            Ok(entry) => entry,
+            // A script can successfully handle a dangling directory member.
+            // Record the link and its missing target so a repair changes the
+            // digest. Other traversal errors still invalidate the evidence.
+            Err(ref err)
+                if err.depth() > 0
+                    && err
+                        .io_error()
+                        .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+                    && let Some(path) = err.path() =>
+            {
+                let target = fs::read_link(path)?;
+                add_path(&mut hash, path.strip_prefix(root).unwrap());
+                hash.update(b"L");
+                add_path(&mut hash, &target);
+                hash.update(b"M");
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let path = entry.path();
+        add_path(&mut hash, path.strip_prefix(root).unwrap());
+        if entry.path_is_symlink() {
+            hash.update(b"L");
+            add_path(&mut hash, &fs::read_link(path)?);
+        }
+        if entry.file_type().is_dir() {
+            hash.update(b"D");
+        } else if entry.file_type().is_file() {
+            let mut file = blake3::Hasher::new();
+            file.update_reader(File::open(path)?)?;
+            hash.update(b"F");
+            hash.update(file.finalize().as_bytes());
+        } else {
+            // Do not block on special files such as named pipes.
+            return Err(io::Error::other("unsupported build script input"));
+        }
+    }
+    Ok(*hash.finalize().as_bytes())
+}
+
 /// Compute the [`LocalFingerprint`] values for a [`RunCustomBuild`] unit for
 /// non-overridden new-style build scripts only. This is only used when `deps`
 /// is already known to have a nonempty `rerun-if-*` somewhere.
@@ -2033,12 +2124,20 @@ fn local_fingerprints_deps(
             .strip_prefix(build_root)
             .unwrap()
             .to_path_buf();
-        let paths = deps
+        let paths: Vec<_> = deps
             .rerun_if_changed
             .iter()
             .map(|p| p.trim_prefix(pkg_root).to_path_buf())
             .collect();
-        local.push(LocalFingerprint::RerunIfChanged { output, paths });
+        let checksums = paths
+            .iter()
+            .map(|p| declared_input_checksum(&pkg_root.join(p)).ok())
+            .collect();
+        local.push(LocalFingerprint::RerunIfChanged {
+            output,
+            paths,
+            checksums,
+        });
     }
 
     local.extend(
