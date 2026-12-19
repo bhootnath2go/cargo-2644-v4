@@ -314,9 +314,19 @@ pub fn translate_dep_info(
 ) -> CargoResult<()> {
     let depinfo = parse_rustc_dep_info(rustc_dep_info)?;
 
-    let build_root = crate::util::try_canonicalize(build_root)?;
-    let pkg_root = crate::util::try_canonicalize(pkg_root)?;
-    let ws_root = crate::util::try_canonicalize(ws_root)?;
+    // Prepared units must follow the paths rustc used on the next build,
+    // including any symlinks in parent directories. Compare those paths to
+    // the same logical roots when storing relocatable dep-info.
+    let root = |path: &Path| {
+        if before.is_some() {
+            Ok(path.to_owned())
+        } else {
+            crate::util::try_canonicalize(path)
+        }
+    };
+    let build_root = root(build_root)?;
+    let pkg_root = root(pkg_root)?;
+    let ws_root = root(ws_root)?;
     let package_in_workspace = pkg_root.starts_with(&ws_root);
     let mut on_disk_info = EncodedDepInfo::default();
     on_disk_info.env = depinfo.env;
@@ -358,43 +368,31 @@ pub fn translate_dep_info(
             || key == CARGO_ENV
     });
 
-    let serialize_path = |file| {
-        // The path may be absolute or relative, canonical or not. Make sure
-        // it is canonicalized so we are comparing the same kinds of paths.
-        let abs_file = rustc_cwd.join(file);
-        // If canonicalization fails, just use the abs path. There is currently
-        // a bug where --remap-path-prefix is affecting .d files, causing them
-        // to point to non-existent paths.
-        let canon_file =
-            crate::util::try_canonicalize(&abs_file).unwrap_or_else(|_| abs_file.clone());
+    let serialize_path = |abs_file: &Path| {
+        // Unprepared units retain Cargo's canonicalization and remap fallback.
+        let input = root(abs_file).unwrap_or_else(|_| abs_file.to_owned());
 
-        let (ty, path) = if let Ok(stripped) = canon_file.strip_prefix(&build_root) {
+        let (ty, path) = if let Ok(stripped) = input.strip_prefix(&build_root) {
             (DepInfoPathType::BuildRootRelative, stripped)
-        } else if let Ok(stripped) = canon_file.strip_prefix(&pkg_root) {
+        } else if let Ok(stripped) = input.strip_prefix(&pkg_root) {
             if !allow_package {
                 return None;
             }
             (DepInfoPathType::PackageRootRelative, stripped)
-        } else if package_in_workspace && let Ok(stripped) = canon_file.strip_prefix(&ws_root) {
+        } else if package_in_workspace && let Ok(stripped) = input.strip_prefix(&ws_root) {
             (DepInfoPathType::WorkspaceRootRelative, stripped)
         } else {
-            // It's definitely not target root relative, but this is an absolute path (since it was
-            // joined to rustc_cwd) and as such re-joining it later to the target root will have no
-            // effect.
-            (DepInfoPathType::BuildRootRelative, &*abs_file)
+            (DepInfoPathType::BuildRootRelative, abs_file)
         };
         Some((ty, path.to_owned()))
     };
 
     for (file, checksum_info) in depinfo.files {
-        // Only credit a compiler checksum or evidence for this exact input
-        // collected before invocation. The current bytes may be newer than the artifact.
-        let checksum_info = checksum_info.or_else(|| {
-            let before = before?;
-            let path = std::fs::canonicalize(rustc_cwd.join(&file)).ok()?;
-            before.get(&path).copied()
-        });
-        let Some((path_type, path)) = serialize_path(file) else {
+        let input = rustc_cwd.join(file);
+        // Never resolve a link again to select pre-compile evidence: its
+        // target may have changed since the compiler read the input.
+        let checksum_info = checksum_info.or_else(|| before?.get(&input).copied());
+        let Some((path_type, path)) = serialize_path(&input) else {
             continue;
         };
         on_disk_info.files.push((

@@ -41,7 +41,8 @@ impl Record {
             Ok(Sha256::new().update_path(path)?.finish_hex())
         };
         Ok(format!(
-            "v1:{}:{}:{}",
+            // v1 stored resolved symlink targets and cannot prove current inputs.
+            "v2:{}:{}:{}",
             hash(&self.short)?,
             hash(&self.short.with_extension("json"))?,
             hash(&self.dep)?
@@ -83,8 +84,9 @@ impl Record {
         }
         let mut before = HashMap::default();
         for path in files.into_keys() {
-            if let Ok(path) = fs::canonicalize(path)
-                && let Ok(file) = File::open(&path)
+            // Opening follows the link, but the key must remain the path
+            // rustc reports, even if several paths currently alias one file.
+            if let Ok(file) = File::open(&path)
                 && let Ok(meta) = file.metadata()
                 && meta.is_file()
                 && let Ok(sum) = Checksum::compute(ChecksumAlgo::Blake3, file)

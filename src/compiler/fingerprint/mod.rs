@@ -966,6 +966,7 @@ impl LocalFingerprint {
         ws_root: &Path,
         cargo_exe: &Path,
         gctx: &GlobalContext,
+        prepared: bool,
     ) -> CargoResult<Option<StaleItem>> {
         let pkg_root = pkg.root();
         match self {
@@ -1013,22 +1014,34 @@ impl LocalFingerprint {
                         current: current.map(Into::into),
                     }));
                 }
-                match fingerprint {
-                    FingerprintMethod::Content => Ok(find_stale_file(
+                // A prepared unit always needs content evidence. A newer
+                // timestamp alone cannot invalidate a verified match.
+                let method = if prepared {
+                    FingerprintMethod::Content
+                } else {
+                    *fingerprint
+                };
+                let stale =
+                    find_stale_file(mtime_cache, checksum_cache, &dep_info, info.files, method);
+                // Keep the usual timestamp diagnostic for an actual change,
+                // without letting another, merely touched input mask its cause.
+                if prepared
+                    && *fingerprint == FingerprintMethod::Mtime
+                    && let Some(
+                        StaleItem::ChangedChecksum { source: path, .. }
+                        | StaleItem::FileSizeChanged { path, .. },
+                    ) = &stale
+                    && let Some(changed) = find_stale_file(
                         mtime_cache,
                         checksum_cache,
                         &dep_info,
-                        info.files.iter().map(|(file, checksum)| (file, *checksum)),
-                        *fingerprint,
-                    )),
-                    FingerprintMethod::Mtime => Ok(find_stale_file(
-                        mtime_cache,
-                        checksum_cache,
-                        &dep_info,
-                        info.files.into_keys().map(|p| (p, None)),
-                        *fingerprint,
-                    )),
+                        [(path, None)],
+                        FingerprintMethod::Mtime,
+                    )
+                {
+                    return Ok(Some(changed));
                 }
+                Ok(stale)
             }
 
             // We need to verify that no paths listed in `paths` are newer than
@@ -1285,6 +1298,7 @@ impl Fingerprint {
         cargo_exe: &Path,
         gctx: &GlobalContext,
         timestamp_file: &Path,
+        prepared: bool,
     ) -> CargoResult<()> {
         assert!(!self.fs_status.up_to_date());
 
@@ -1372,6 +1386,7 @@ impl Fingerprint {
                 ws_root,
                 cargo_exe,
                 gctx,
+                prepared,
             )? {
                 item.log();
                 self.fs_status = FsStatus::StaleItem(item);
@@ -1561,7 +1576,8 @@ fn calculate(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
     let timestamp_file = build_runner.files().timestamp_file(unit);
     // Validate the complete generation before the short-hash fast path or
     // any parent observes this unit as fresh.
-    if prepared::Record::for_unit(build_runner, unit).is_none_or(|r| r.valid()) {
+    let prepared = prepared::Record::for_unit(build_runner, unit);
+    if prepared.as_ref().is_none_or(|r| r.valid()) {
         fingerprint.check_filesystem(
             &mut build_runner.mtime_cache,
             &mut build_runner.checksum_cache,
@@ -1571,6 +1587,7 @@ fn calculate(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
             cargo_exe,
             build_runner.bcx.gctx,
             &timestamp_file,
+            prepared.is_some(),
         )?;
     }
 
@@ -1644,21 +1661,8 @@ fn calculate_normal(
     };
 
     if prepared::Record::for_unit(build_runner, unit).is_some() {
-        // Preserve Cargo's timestamp diagnostics and check content as well.
-        // The tag separates prepared hashes even if the marker is removed.
-        if let [
-            LocalFingerprint::CheckDepInfo {
-                dep_info,
-                fingerprint: FingerprintMethod::Mtime,
-            },
-        ] = local.as_slice()
-        {
-            local.push(LocalFingerprint::CheckDepInfo {
-                dep_info: dep_info.clone(),
-                fingerprint: FingerprintMethod::Content,
-            });
-        }
-        local.push(LocalFingerprint::Precalculated("prepared-inputs:v1".into()));
+        // Keep prepared hashes distinct even if the marker is lost.
+        local.push(LocalFingerprint::Precalculated("prepared-inputs:v2".into()));
     }
 
     // Keep the digest in the normal fingerprint so it propagates to consumers.
