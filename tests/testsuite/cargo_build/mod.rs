@@ -23,8 +23,14 @@ fn native_app() -> Project {
         .build()
 }
 
+fn release(p: &Project) -> Execs {
+    let mut cmd = p.cargo("build --release --locked -v");
+    cmd.masquerade_as_nightly_cargo(&["dependencies-only"]);
+    cmd
+}
+
 fn compare_release(p: &Project) {
-    p.cargo("build --release --target-dir clean").run();
+    release(p).args(&["--target-dir", "clean"]).run();
     let cached = p.release_bin("app");
     let clean = p
         .root()
@@ -72,7 +78,7 @@ fn dependencies_only_links_root_guidance() {
     p.change_file("build.rs", REAL);
     prepare(&p).arg("--release").run();
     assert!(!p.release_bin("app").exists());
-    p.cargo("build --release").run();
+    release(&p).run();
     compare_release(&p);
 }
 
@@ -82,7 +88,7 @@ fn dependencies_only_links_dependency_guidance() {
     missing_native(&p);
     p.change_file("native/build.rs", REAL);
     prepare(&p).arg("--release").run();
-    p.cargo("build --release -v")
+    release(&p)
         .with_stderr_contains("[FRESH] native v0.1.0 [..]")
         .run();
     compare_release(&p);
@@ -116,15 +122,25 @@ fn dependencies_only_uncertain_script_selection() {
     );
     p.change_file("shared/build.rs", REAL);
     prepare(&p).args(&["-p", "app", "--release"]).run();
-    p.cargo("build --release").run();
+    release(&p).run();
     compare_release(&p);
 }
 
 #[cargo_test]
 fn dependencies_only_rechecks_native_script_contents() {
     let p = native_app();
+    p.change_file("native/build.rs", REAL);
+    p.cargo("generate-lockfile").run();
+    fs::remove_file(p.root().join("native/build.rs")).unwrap();
+    prepare(&p)
+        .args(&["--release", "--locked"])
+        .with_status(101)
+        .run();
     p.change_file("native/build.rs", "fn main() {}");
-    prepare(&p).arg("--release").run();
+    prepare(&p)
+        .args(&["--release", "--locked"])
+        .with_stderr_contains("[COMPILING] native v0.1.0 [..]")
+        .run();
     p.change_file("native/build.rs", REAL);
     fs::File::options()
         .write(true)
@@ -132,9 +148,9 @@ fn dependencies_only_rechecks_native_script_contents() {
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_secs(3600))
         .unwrap();
-    p.cargo("build --release").run();
+    release(&p).run();
     compare_release(&p);
-    p.cargo("build --release -v")
+    release(&p)
         .with_stderr_contains("[FRESH] native v0.1.0 [..]")
         .run();
     p.process(&p.release_bin("app"))
