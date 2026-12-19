@@ -135,6 +135,9 @@ fn dependencies_only_rechecks_native_script_contents() {
     prepare(&p)
         .args(&["--release", "--locked"])
         .with_status(101)
+        .with_stderr_contains(
+            "  package specifies that it links to `native` but does not have a custom build script",
+        )
         .run();
     p.change_file("native/build.rs", "fn main() {}");
     prepare(&p)
