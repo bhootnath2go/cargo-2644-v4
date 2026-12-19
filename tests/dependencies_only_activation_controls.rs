@@ -2,9 +2,13 @@ use cargo_test_support::cross_compile::alternate;
 use cargo_test_support::prelude::*;
 use cargo_test_support::{Execs, Project, project};
 
+#[path = "testsuite/utils/cross_compile.rs"]
+mod cross_compile;
 #[allow(dead_code)]
 #[path = "testsuite/utils/ext.rs"]
 mod ext;
+// The shared cross-compilation probe imports CargoProjectExt from crate::prelude.
+use ext as prelude;
 use ext::CargoProjectExt;
 
 fn prepare(p: &Project, cross: bool) -> Execs {
@@ -87,6 +91,9 @@ fn dependencies_only_disabled_native() {
 
 #[cargo_test]
 fn dependencies_only_disabled_cross() {
+    if cross_compile::disabled() {
+        return;
+    }
     optional("disabled", true, false);
 }
 
@@ -97,6 +104,9 @@ fn dependencies_only_default_native() {
 
 #[cargo_test]
 fn dependencies_only_default_cross() {
+    if cross_compile::disabled() {
+        return;
+    }
     optional("default", true, false);
 }
 
@@ -107,21 +117,33 @@ fn dependencies_only_explicit_native() {
 
 #[cargo_test]
 fn dependencies_only_explicit_cross() {
+    if cross_compile::disabled() {
+        return;
+    }
     optional("explicit", true, false);
 }
 
 #[cargo_test]
 fn dependencies_only_default_inactive() {
+    if cross_compile::disabled() {
+        return;
+    }
     optional("default", true, true);
 }
 
 #[cargo_test]
 fn dependencies_only_explicit_inactive() {
+    if cross_compile::disabled() {
+        return;
+    }
     optional("explicit", true, true);
 }
 
 #[cargo_test]
 fn dependencies_only_repeat_default() {
+    if cross_compile::disabled() {
+        return;
+    }
     let p = optional("default", true, false);
     prepare(&p, true)
         .with_stderr_contains("[FRESH] opt v0.1.0 [..]")
@@ -169,6 +191,9 @@ fn split(host_source: &str) -> Project {
 
 #[cargo_test]
 fn dependencies_only_host_failure() {
+    if cross_compile::disabled() {
+        return;
+    }
     let p = split("compile_error!(\"broken host input\");");
     prepare(&p, true)
         .with_status(101)
@@ -178,6 +203,9 @@ fn dependencies_only_host_failure() {
 
 #[cargo_test]
 fn dependencies_only_host_target_split() {
+    if cross_compile::disabled() {
+        return;
+    }
     let p = split("pub fn value() -> u32 { 1 }");
     prepare(&p, true)
         .with_stderr_contains("[COMPILING] host-only v0.1.0 [..]")
@@ -215,6 +243,9 @@ fn workspace_prepare(p: &Project) -> Execs {
 
 #[cargo_test]
 fn dependencies_only_workspace_cross_direct() {
+    if cross_compile::disabled() {
+        return;
+    }
     let p = workspace(false);
     let out = workspace_prepare(&p).build_command().output().unwrap();
     let log = String::from_utf8(out.stderr).unwrap();
@@ -233,6 +264,9 @@ fn dependencies_only_workspace_cross_direct() {
 
 #[cargo_test]
 fn dependencies_only_workspace_cross_reuse() {
+    if !cross_compile::can_run_on_host() {
+        return;
+    }
     let p = workspace(true);
     workspace_prepare(&p)
         .with_stderr_contains("[COMPILING] shared v0.1.0 [..]")
