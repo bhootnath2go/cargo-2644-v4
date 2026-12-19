@@ -329,6 +329,10 @@ fn compile<'gctx>(
         }
 
         jobs.enqueue(build_runner, unit, job)?;
+    } else if build_runner.bcx.build_config.dependencies_only
+        && let Some(record) = fingerprint::prepared::Record::for_unit(build_runner, unit)
+    {
+        record.mark_skipped()?;
     }
 
     // Be sure to compile all dependencies of this target as well.
