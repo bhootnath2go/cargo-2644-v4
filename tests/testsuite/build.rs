@@ -7368,6 +7368,76 @@ fn dependencies_only_docker_cache_requires_discovered_build_script() {
 }
 
 #[cargo_test]
+fn dependencies_only_allows_an_inactive_host_build_dependency() {
+    let p = project()
+        .file(
+            "Cargo.toml",
+            r#"
+                [package]
+                name = "cache-root"
+                version = "0.1.0"
+                edition = "2024"
+
+                [target.'cfg(any())'.build-dependencies]
+                cache-build = { path = "build-dep" }
+            "#,
+        )
+        .file("src/lib.rs", r#"compile_error!("root compiled");"#)
+        .file(
+            "build-dep/Cargo.toml",
+            &basic_manifest("cache-build", "0.1.0"),
+        )
+        .file(
+            "build-dep/src/lib.rs",
+            r#"compile_error!("inactive dependency compiled");"#,
+        )
+        .build();
+
+    prepare_dependencies(&p)
+        .with_stderr_does_not_contain("[COMPILING]")
+        .run();
+}
+
+#[cargo_test]
+fn dependencies_only_checks_selected_optional_build_dependencies() {
+    let p = project()
+        .file(
+            "Cargo.toml",
+            r#"
+                [package]
+                name = "cache-root"
+                version = "0.1.0"
+                edition = "2024"
+
+                [build-dependencies]
+                cache-build = { path = "build-dep", optional = true }
+            "#,
+        )
+        .file("src/lib.rs", r#"compile_error!("root compiled");"#)
+        .file(
+            "build-dep/Cargo.toml",
+            &basic_manifest("cache-build", "0.1.0"),
+        )
+        .file(
+            "build-dep/src/lib.rs",
+            r#"compile_error!("disabled dependency compiled");"#,
+        )
+        .build();
+
+    prepare_dependencies(&p)
+        .with_stderr_does_not_contain("[COMPILING]")
+        .run();
+
+    prepare_dependencies(&p)
+        .arg("--features=cache-build")
+        .with_status(101)
+        .with_stderr_contains(
+            "[ERROR] package `cache-root` declares build dependencies but has no `build.rs`",
+        )
+        .run();
+}
+
+#[cargo_test]
 fn dependencies_only_rebuilds_for_changed_features() {
     let p = dependency_cache_project().build();
     prepare_dependencies(&p).run();
