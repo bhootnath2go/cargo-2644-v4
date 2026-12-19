@@ -984,7 +984,7 @@ fn prepare_rustdoc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResu
     rustdoc.args(&features_args(unit));
     rustdoc.args(&check_cfg_args(unit));
 
-    add_error_format_and_color(build_runner, &mut rustdoc);
+    add_error_format_and_color(build_runner, &mut rustdoc, None);
     add_allow_features(build_runner, &mut rustdoc);
 
     if build_runner.bcx.gctx.cli_unstable().rustdoc_depinfo {
@@ -1321,7 +1321,11 @@ fn add_allow_features(build_runner: &BuildRunner<'_, '_>, cmd: &mut ProcessBuild
 /// which Cargo will extract and display to the user.
 ///
 /// [`--error-format`]: https://doc.rust-lang.org/nightly/rustc/command-line-arguments.html#--error-format-control-how-errors-are-produced
-fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut ProcessBuilder) {
+fn add_error_format_and_color(
+    build_runner: &BuildRunner<'_, '_>,
+    cmd: &mut ProcessBuilder,
+    rustc_unit: Option<&Unit>,
+) {
     let enable_timings =
         build_runner.bcx.gctx.cli_unstable().section_timings && build_runner.bcx.logger.is_some();
     if enable_timings {
@@ -1361,9 +1365,38 @@ fn add_error_format_and_color(build_runner: &BuildRunner<'_, '_>, cmd: &mut Proc
 
     if gctx.shell().hyperlinks()
         && features::is_nightly_toolchain(&build_runner.bcx.rustc().version)
+        && rustc_unit.is_none_or(|unit| {
+            supports_unstable_flag(build_runner, unit, cmd, "-Zterminal-urls=yes")
+        })
     {
         cmd.arg("-Zterminal-urls=yes");
     }
+}
+
+// A nightly version string does not guarantee that the active compiler or
+// wrapper permits unstable flags. Check before compiling, without retrying.
+fn supports_unstable_flag(
+    build_runner: &BuildRunner<'_, '_>,
+    unit: &Unit,
+    cmd: &ProcessBuilder,
+    flag: &str,
+) -> bool {
+    let bootstrap = cmd.get_env("RUSTC_BOOTSTRAP");
+    if bootstrap.as_deref() == Some("-1".as_ref()) {
+        return false;
+    }
+
+    let bcx = build_runner.bcx;
+    let rustc = bcx.rustc();
+    let mut probe = if bcx.ws.is_member(&unit.pkg) {
+        rustc.workspace_process()
+    } else {
+        rustc.process()
+    };
+    if let Some(value) = bootstrap {
+        probe.env("RUSTC_BOOTSTRAP", value);
+    }
+    rustc.cached_output(probe.args(&[flag, "-vV"]), 0).is_ok()
 }
 
 /// Adds essential rustc flags and environment variables to the command to execute.
@@ -1401,7 +1434,7 @@ fn build_base_args(
     edition.cmd_edition_arg(cmd);
 
     add_path_args(bcx.ws, unit, cmd);
-    add_error_format_and_color(build_runner, cmd);
+    add_error_format_and_color(build_runner, cmd, Some(unit));
     add_allow_features(build_runner, cmd);
 
     let mut contains_dy_lib = false;
@@ -1431,7 +1464,13 @@ fn build_base_args(
         // files on disk.
         if unit.benefits_from_no_embed_metadata() {
             cmd.arg("--emit=dep-info,metadata,link");
-            cmd.args(&["-Z", "embed-metadata=no"]);
+            // Keep the planned .rmeta output even if the compiler needs to
+            // embed metadata as well. Explicit requests still go to rustc.
+            if bcx.gctx.cli_unstable().embed_metadata.is_some()
+                || supports_unstable_flag(build_runner, unit, cmd, "-Zembed-metadata=no")
+            {
+                cmd.args(&["-Z", "embed-metadata=no"]);
+            }
         } else {
             cmd.arg("--emit=dep-info,link");
         }
