@@ -7315,6 +7315,23 @@ fn dependencies_only_prepares_transitive_dependencies() {
 }
 
 #[cargo_test]
+fn dependencies_only_workspace_unreachable() {
+    let p = project()
+        .file("Cargo.toml", "[workspace]\nmembers=['app','unused']\nexclude=['broken']\nresolver='3'")
+        .file("app/Cargo.toml", &basic_manifest("app", "0.1.0"))
+        .file("app/src/main.rs", "compile_error!(\"selected binary\");")
+        .file("unused/Cargo.toml", "[package]\nname='unused'\nversion='0.1.0'\nedition='2024'\n[build-dependencies]\nbroken.path='../broken'")
+        .file("unused/src/lib.rs", "compile_error!(\"unreachable library\");")
+        .file("broken/Cargo.toml", &basic_manifest("broken", "0.1.0"))
+        .file("broken/src/lib.rs", "compile_error!(\"unreachable helper\");")
+        .build();
+    prepare_dependencies(&p)
+        .args(&["--workspace", "--bins"])
+        .run();
+    assert!(!p.bin("app").exists());
+}
+
+#[cargo_test]
 fn dependencies_only_skips_selected_package_targets() {
     let p = dependency_cache_project()
         .file(
