@@ -476,38 +476,6 @@ pub fn create_bcx<'a, 'gctx>(
         // Should be fine as the loop iterate is independent of target selection
         selected_dep_kinds = curr_selected_dep_kinds;
 
-        if build_config.dependencies_only {
-            for unit in &targeted_root_units {
-                let pkg = &unit.pkg;
-                if pkg.has_custom_build()
-                    || pkg
-                        .manifest()
-                        .original_toml()
-                        .and_then(|manifest| manifest.package())
-                        .is_none_or(|package| package.build.is_some())
-                {
-                    continue;
-                }
-
-                // Build dependencies compile for the host, with optional activation
-                // based on the same feature context as the selected root.
-                let features_for = FeaturesFor::from_for_host(unit.target.proc_macro());
-                let has_active_build_dependency = pkg.dependencies().iter().any(|dep| {
-                    dep.is_build()
-                        && target_data.dep_platform_activated(dep, CompileKind::Host)
-                        && (!dep.is_optional()
-                            || resolved_features.is_dep_activated(
-                                pkg.package_id(),
-                                features_for,
-                                dep.name_in_toml(),
-                            ))
-                });
-                if has_active_build_dependency {
-                    missing_script.get_or_insert(pkg.package_id());
-                }
-            }
-        }
-
         if let Some(args) = target_rustc_crate_types {
             override_rustc_crate_types(&mut targeted_root_units, args, interner)?;
         }
@@ -537,7 +505,7 @@ pub fn create_bcx<'a, 'gctx>(
             Default::default()
         };
 
-        unit_graph.extend(build_unit_dependencies(
+        let dependencies = build_unit_dependencies(
             ws,
             &pkg_set,
             &resolve,
@@ -550,7 +518,55 @@ pub fn create_bcx<'a, 'gctx>(
             &target_data,
             &profiles,
             interner,
-        )?);
+        )?;
+
+        if build_config.dependencies_only {
+            // The resolved graph also contains selected libraries filtered out
+            // as roots by --bins but needed by a binary, even transitively.
+            // Keep root diagnostics first and library diagnostics deterministic.
+            let libraries = dependencies.keys().filter(|unit| {
+                unit.target.is_lib()
+                    && to_builds
+                        .binary_search_by_key(&unit.pkg.package_id(), |pkg| pkg.package_id())
+                        .is_ok()
+            });
+            for unit in targeted_root_units
+                .iter()
+                .chain(libraries.sorted())
+                .unique_by(|unit| (unit.pkg.package_id(), unit.target.proc_macro()))
+            {
+                let pkg = &unit.pkg;
+                if pkg.has_custom_build()
+                    || pkg
+                        .manifest()
+                        .original_toml()
+                        .and_then(|manifest| manifest.package())
+                        .is_none_or(|package| package.build.is_some())
+                {
+                    continue;
+                }
+
+                // Build dependencies compile for the host, with optional activation
+                // based on the feature context of the reached unit.
+                let features_for = FeaturesFor::from_for_host(unit.target.proc_macro());
+                let has_active_build_dependency = pkg.dependencies().iter().any(|dep| {
+                    dep.is_build()
+                        && target_data.dep_platform_activated(dep, CompileKind::Host)
+                        && (!dep.is_optional()
+                            || resolved_features.is_dep_activated(
+                                pkg.package_id(),
+                                features_for,
+                                dep.name_in_toml(),
+                            ))
+                });
+                if has_active_build_dependency {
+                    missing_script.get_or_insert(pkg.package_id());
+                    break;
+                }
+            }
+        }
+
+        unit_graph.extend(dependencies);
         root_units.extend(targeted_root_units);
         scrape_units.extend(targeted_scrape_units);
     }
@@ -571,7 +587,11 @@ pub fn create_bcx<'a, 'gctx>(
     //
     // NOTE: after this point, all units and the unit graph must be immutable.
     let skipped_packages = if build_config.dependencies_only {
-        to_builds.iter().map(|pkg| pkg.package_id()).collect()
+        // Package selection precedes target filtering. Only skip actual roots.
+        root_units
+            .iter()
+            .map(|unit| unit.pkg.package_id())
+            .collect()
     } else {
         HashSet::default()
     };
