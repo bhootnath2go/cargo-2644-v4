@@ -868,7 +868,7 @@ enum LocalFingerprint {
     /// `rerun-if-changed` are listed in `paths`. The `paths` field is relative
     /// to `pkg.root()`
     ///
-    /// Track contents as well as mtimes: copying an older file or redirecting
+    /// Prepared builds track contents too. Copying an older file or redirecting
     /// a link can change the script's input without advancing any timestamp.
     RerunIfChanged {
         output: PathBuf,
@@ -1983,6 +1983,14 @@ fn build_script_local_fingerprints(
     // obvious.
     let pkg_root = unit.pkg.root().to_path_buf();
     let build_dir = build_root(build_runner);
+    // The compiled script owns the preparation record, not the execution unit.
+    // Use the same policy when checking freshness and recording the next run.
+    let prepared = build_runner.bcx.build_config.dependencies_only
+        || build_runner.unit_deps(unit).iter().any(|dep| {
+            dep.unit.target.is_custom_build()
+                && dep.unit.pkg.package_id() == unit.pkg.package_id()
+                && prepared::Record::for_unit(build_runner, &dep.unit).is_some()
+        });
     let env_config = Arc::clone(build_runner.bcx.gctx.env_config()?);
     let calculate =
         move |deps: &BuildDeps, pkg_fingerprint: Option<&dyn Fn() -> CargoResult<String>>| {
@@ -2018,6 +2026,7 @@ fn build_script_local_fingerprints(
                 &build_dir,
                 &pkg_root,
                 &env_config,
+                prepared,
             )))
         };
 
@@ -2111,6 +2120,7 @@ fn local_fingerprints_deps(
     build_root: &Path,
     pkg_root: &Path,
     env_config: &Arc<HashMap<String, OsString>>,
+    prepared: bool,
 ) -> Vec<LocalFingerprint> {
     debug!("new local fingerprints deps {:?}", pkg_root);
     let mut local = Vec::new();
@@ -2129,10 +2139,15 @@ fn local_fingerprints_deps(
             .iter()
             .map(|p| p.trim_prefix(pkg_root).to_path_buf())
             .collect();
-        let checksums = paths
-            .iter()
-            .map(|p| declared_input_checksum(&pkg_root.join(p)).ok())
-            .collect();
+        let checksums = if prepared {
+            paths
+                .iter()
+                .map(|p| declared_input_checksum(&pkg_root.join(p)).ok())
+                .collect()
+        } else {
+            // Ordinary builds only check mtimes. A FIFO has no content to hash.
+            Vec::new()
+        };
         local.push(LocalFingerprint::RerunIfChanged {
             output,
             paths,
