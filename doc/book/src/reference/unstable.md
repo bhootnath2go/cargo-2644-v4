@@ -2066,6 +2066,30 @@ with `--unit-graph` or `--compile-time-deps`. If a required dependency itself
 needs an artifact from one of the selected packages, use `-p` to narrow the
 selection to packages whose targets can be skipped.
 
+### Upgrading a dependency cache
+
+Cargo refreshes older entries it can identify as prepared but cannot verify.
+This includes caches with a preparation marker or a build-script checksum
+recorded specifically during timestamp-based preparation. An old checksum
+alone does not prove that the current script or a redirected link still
+refers to the inputs used to compile the dependency.
+
+Some earlier caches are indistinguishable from ordinary build output, even
+in checksum mode. Cargo keeps its ordinary behavior for those files. If
+you inherited a cache from an older version or are unsure how it was made,
+restore the real sources, build scripts and their declared inputs in place
+of any placeholders. Then re-run preparation with the same settings as the
+intended build. This example prepares and builds a release binary.
+
+```console
+$ cargo +nightly build --locked --release -Z unstable-options --dependencies-only
+$ cargo +nightly build --locked --release
+```
+
+Alternatively, run `cargo clean` and rebuild from the restored sources.
+Cleaning removes cached build outputs, so the next build recompiles them.
+After a successful refresh, matching builds can reuse the verified entries.
+
 ## `rustc-unicode`
 * Tracking Issue: [rust#148607](https://github.com/rust-lang/rust/issues/148607)
 

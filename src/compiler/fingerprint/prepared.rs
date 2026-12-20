@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use cargo_util::{Sha256, collections::HashMap, paths};
 
-use super::dep_info::{Checksum, ChecksumAlgo, parse_dep_info};
-use super::{BuildRunner, CargoResult, Unit};
+use super::dep_info::{Checksum, ChecksumAlgo, EncodedDepInfo, parse_dep_info};
+use super::{BuildRunner, CargoResult, Fingerprint, FingerprintMethod, LocalFingerprint, Unit};
 
 pub(crate) struct Record {
     marker: PathBuf,
@@ -26,14 +26,54 @@ impl Record {
         }
         let short = runner.files().fingerprint_file_path(unit, "");
         let marker = short.with_extension("prepared");
-        if !runner.bcx.build_config.dependencies_only && !marker.exists() {
+        let dep = runner.files().fingerprint_file_path(unit, "dep-");
+        if !runner.bcx.build_config.dependencies_only
+            && !marker.exists()
+            && !runner
+                .files()
+                .fingerprint_file_path(unit, "prepared-")
+                .exists()
+            && !(unit.target.is_custom_build() && Self::has_legacy_script_checksum(&short, &dep))
+        {
             return None;
         }
-        Some(Self {
-            marker,
-            short,
-            dep: runner.files().fingerprint_file_path(unit, "dep-"),
-        })
+        // V3's prepared- prefix and V2's script checksum establish provenance
+        // only. Without a current seal, valid() forces a fresh compilation.
+        Some(Self { marker, short, dep })
+    }
+
+    // V2 saved a script checksum even for timestamp-based preparation. Use
+    // the saved mode, since the new invocation can change freshness settings.
+    // The old path can be a resolved symlink target, so never open it to
+    // decide whether the script at the current path is fresh.
+    fn has_legacy_script_checksum(short: &Path, dep: &Path) -> bool {
+        let Some(info) = fs::read(dep)
+            .ok()
+            .and_then(|bytes| EncodedDepInfo::parse(&bytes))
+        else {
+            return false;
+        };
+        if !info.files.iter().any(|(_, _, checksum)| checksum.is_some()) {
+            return false;
+        }
+        let Some(old) = fs::read(short.with_extension("json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Fingerprint>(&bytes).ok())
+        else {
+            return false;
+        };
+        // Ordinary checksum builds and explicit rustc checksum flags can
+        // produce the same dep-info. Keep those on Cargo's ordinary path.
+        !old.rustflags
+            .iter()
+            .any(|flag| flag.contains("checksum-hash-algorithm"))
+            && matches!(
+                old.local.lock().unwrap().as_slice(),
+                [LocalFingerprint::CheckDepInfo {
+                    fingerprint: FingerprintMethod::Mtime,
+                    ..
+                }]
+            )
     }
 
     /// An earlier ordinary build may have only timestamp evidence. Do not
