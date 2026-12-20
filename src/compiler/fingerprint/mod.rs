@@ -1984,13 +1984,13 @@ fn build_script_local_fingerprints(
     let pkg_root = unit.pkg.root().to_path_buf();
     let build_dir = build_root(build_runner);
     // The compiled script owns the preparation record, not the execution unit.
-    // Use the same policy when checking freshness and recording the next run.
-    let prepared = build_runner.bcx.build_config.dependencies_only
-        || build_runner.unit_deps(unit).iter().any(|dep| {
-            dep.unit.target.is_custom_build()
-                && dep.unit.pkg.package_id() == unit.pkg.package_id()
-                && prepared::Record::for_unit(build_runner, &dep.unit).is_some()
-        });
+    // Use record eligibility even during preparation so registry scripts use
+    // the same fingerprint inputs on the next ordinary build.
+    let prepared = build_runner.unit_deps(unit).iter().any(|dep| {
+        dep.unit.target.is_custom_build()
+            && dep.unit.pkg.package_id() == unit.pkg.package_id()
+            && prepared::Record::for_unit(build_runner, &dep.unit).is_some()
+    });
     let env_config = Arc::clone(build_runner.bcx.gctx.env_config()?);
     let calculate =
         move |deps: &BuildDeps, pkg_fingerprint: Option<&dyn Fn() -> CargoResult<String>>| {
