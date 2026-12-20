@@ -36,6 +36,21 @@ impl Record {
         })
     }
 
+    /// An earlier ordinary build may have only timestamp evidence. Do not
+    /// fingerprint the placeholders or disturb the executable during preparation.
+    /// An empty marker makes the next normal build establish fresh evidence.
+    pub(crate) fn mark_skipped(&self) -> CargoResult<()> {
+        if self.short.try_exists()? {
+            // Concurrent preparations must never truncate a published record.
+            match File::create_new(&self.marker) {
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Ok(())
+    }
+
     fn seal(&self) -> CargoResult<String> {
         let hash = |path: &Path| -> CargoResult<String> {
             Ok(Sha256::new().update_path(path)?.finish_hex())
